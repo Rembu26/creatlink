@@ -1,0 +1,484 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+// Get a free hosted Postgres database in seconds: `npx create-db`
+
+generator client {
+  provider = "prisma-client"
+  output   = "../generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ==========================================
+// ENUMS
+// ==========================================
+
+enum UserRole {
+  ADMIN
+  CUSTOMER
+  DRIVER
+}
+
+enum DraftStatus {
+  IN_PROGRESS
+  READY_FOR_CHECKOUT
+  CONVERTED
+  EXPIRED
+}
+
+enum BookingStatus {
+  PENDING_PAYMENT
+  CONFIRMED
+  ASSIGNED
+  IN_TRANSIT
+  DELIVERED
+  CANCELLED
+}
+
+enum LocationKind {
+  PICKUP
+  STOP
+  DROPOFF
+}
+
+enum QuoteStatus {
+  ESTIMATE
+  FINAL
+  ACCEPTED
+  EXPIRED
+}
+
+enum PaymentStatus {
+  PENDING
+  SUCCEEDED
+  FAILED
+  REFUNDED
+}
+
+enum StatusActorType {
+  CUSTOMER
+  ADMIN
+  DRIVER
+  SYSTEM
+  PAYMENT_PROVIDER
+}
+
+// ==========================================
+// USER
+// ==========================================
+
+model User {
+  id Int @id @default(autoincrement())
+  firstName String
+  lastName String
+  phone String
+  email String @unique
+  passwordHash String
+  role UserRole @default(CUSTOMER)
+  
+  
+  drafts BookingDraft[]
+  bookings Booking[]
+  statusEvents BookingStatusEvent[]
+
+  createdAt DateTime @default(now()) @db.Timestamptz(6)
+  updatedAt DateTime @updatedAt @db.Timestamptz(6)
+}
+
+// ==========================================
+// VEHICLE TYPES
+// ==========================================
+
+model VehicleType{
+  id Int @id @default(autoincrement())
+  vehicleName String
+  description   String?
+  capacityValue Decimal? @db.Decimal(10, 2)
+  capacityUnit String?
+  active Boolean @default(true)
+
+  drafts BookingDraft[]
+  bookings Booking[]
+  
+  createdAt     DateTime @default(now()) @db.Timestamptz(6)
+  updatedAt     DateTime @updatedAt @db.Timestamptz(6)
+}
+// ==========================================
+// BOOKING
+// Created when the customer proceeds to checkout
+// ==========================================
+
+model Booking {
+  id Int @id @default(autoincrement())
+  references String @unique
+  status BookingStatus @default(PENDING_PAYMENT)
+
+  customer User @relation(fields:[customerId],references:[id])
+  customerId Int 
+
+  vehicle VehicleType @relation(fields: [vehicleId], references:[id])
+  vehicleId Int
+  
+  helperQuantity Int @default(0)
+  
+  
+  // Link to the draft that produced this booking.
+  sourceDraftId  Int?          @unique
+  sourceDraft    BookingDraft? @relation("DraftConversion", fields: [sourceDraftId], references: [id])
+
+  qoutedTotal Decimal? @db.Decimal(12,2)
+  finalTotal Decimal? @db.Decimal(12,2)
+  currency String @default("ZAR")
+
+  items BookingItem[]
+  quotes Quote[]
+  payments Payment[]
+  selectedServices BookingAdditionalService[]
+  statusEvents BookingStatusEvent[]
+  locations BookingLocation[]
+
+  createdAt      DateTime      @default(now()) @db.Timestamptz(6)
+  updatedAt      DateTime      @updatedAt @db.Timestamptz(6)
+}
+
+model ServiceArea{
+  id Int @id @default(autoincrement())
+  name String
+  coverage Json
+  active Boolean @default(true)
+  
+  pricingConfigs PricingConfig[]
+}
+
+// ==========================================
+// DISTANCE RATE BANDS
+// Admin-managed transport rates
+// ==========================================
+
+model DistanceRateBand {
+  id             Int      @id @default(autoincrement())
+  minimumKm      Int
+  maximumKm      Int?
+
+  // Use fixedPrice for the 0-59 km band.
+  // Use ratePerKm for the other distance bands.
+  ratePerKm      Decimal? @db.Decimal(10, 2)
+  fixedPrice     Decimal? @db.Decimal(12, 2)
+
+  pricingConfigId Int
+  pricingConfig   PricingConfig @relation(fields: [pricingConfigId], references: [id])
+
+  createdAt        DateTime      @default(now()) @db.Timestamptz(6)
+  updatedAt        DateTime      @updatedAt @db.Timestamptz(6)
+  @@unique([pricingConfigId, minimumKm])
+}
+
+// ==========================================
+// ADDITIONAL SERVICES
+// Admin-managed optional services
+// ==========================================
+
+model AdditionalService {
+  id              Int           @id @default(autoincrement())
+  pricingConfigId Int
+  pricingConfig   PricingConfig @relation(fields: [pricingConfigId], references: [id], onDelete: Cascade)
+
+  code            String
+  name            String
+  description     String?
+  price           Decimal       @db.Decimal(12, 2)
+  active           Boolean      @default(true)
+
+  selectedInDrafts DraftAdditionalService[]
+
+  createdAt       DateTime      @default(now()) @db.Timestamptz(6)
+  updatedAt       DateTime      @updatedAt @db.Timestamptz(6)
+
+  @@unique([pricingConfigId, code])
+}
+// ==========================================
+// BOOKING ADDITIONAL SERVICES
+// Save the price at the time of booking
+// ==========================================
+
+model BookingAdditionalService {
+  id          Int      @id @default(autoincrement())
+  bookingId   Int
+  booking     Booking  @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+
+  serviceName String
+  unitPrice   Decimal  @db.Decimal(12, 2)
+  quantity    Int      @default(1)
+
+  createdAt   DateTime @default(now()) @db.Timestamptz(6)
+}
+
+// ==========================================
+// PRICING CONFIGURATION
+// Admin-managed pricing versions
+// ==========================================
+
+model PricingConfig {
+  id Int @id @default(autoincrement())
+  version Int @unique
+  movingBasePrice Decimal  @db.Decimal(12, 2)
+  depositPercentage Decimal @default(50) @db.Decimal(5, 2)
+
+  isActive Boolean @default(false)
+  effectiveFrom DateTime @db.Timestamptz(6)
+  effectiveTo DateTime? @db.Timestamptz(6)
+  distanceBands DistanceRateBand[]
+  services AdditionalService[]
+  quotes Quote[]
+
+  serviceAreaId Int?
+  serviceArea   ServiceArea? @relation(fields: [serviceAreaId],references: [id])
+  createdAt          DateTime @default(now()) @db.Timestamptz(6)
+  updatedAt          DateTime @updatedAt @db.Timestamptz(6)
+}
+
+// ==========================================
+// ITEM CATEGORIES
+// ==========================================
+
+model ItemCategory {
+  id Int @id @default(autoincrement())
+  name String
+  description String?
+  active Boolean @default(true)
+  
+  draftItems BookingDraftItem[]
+  bookingItems BookingItem[]
+  
+  createdAt   DateTime @default(now()) @db.Timestamptz(6)
+  updatedAt   DateTime @updatedAt @db.Timestamptz(6)
+}
+// ==========================================
+// BOOKING ITEMS
+// Permanent record of the goods being moved
+// ==========================================
+
+model BookingItem {
+  id Int @id @default(autoincrement())
+  description String
+  quantity Int
+
+  booking Booking @relation(fields: [bookingId],references:[id], onDelete:Cascade)
+  bookingId Int
+
+  item ItemCategory @relation(fields:[itemId], references:[id])
+  itemId Int
+
+  createdAt      DateTime     @default(now()) @db.Timestamptz(6)
+  updatedAt      DateTime     @updatedAt @db.Timestamptz(6)
+}
+
+// ==========================================
+// QUOTES
+// Stores the calculated price breakdown
+// ==========================================
+
+model Quote {
+  id Int @id @default(autoincrement())
+  status QuoteStatus @default(ESTIMATE)
+
+  breakdown Json
+  total Decimal @db.Decimal(12,2)
+
+  totaldistanceMeters Int
+  
+  draft BookingDraft? @relation(fields:[draftId],references: [id])
+  draftId Int?
+
+  booking Booking? @relation(fields: [bookingId],references:[id])
+  bookingId Int
+
+  price PricingConfig @relation(fields:[pricingConfigId], references:[id])
+  pricingConfigId Int
+
+  expiresAt DateTime @db.Timestamptz(6)
+  createdAt DateTime @default(now()) @db.Timestamptz(6)
+}
+
+// ==========================================
+// PAYMENTS
+// Deposit and remaining balance payments
+// ==========================================
+
+model Payment {
+  id Int @id @default(autoincrement())
+
+  provider String
+  providerReferences String? @unique
+  status PaymentStatus @default(PENDING)
+  amount Decimal @db.Decimal(12,2)
+  paidAt DateTime? @db.Timestamptz(6)
+
+  booking Booking @relation(fields: [bookingId],references:[id])
+  bookingId Int
+
+  createdAt         DateTime      @default(now()) @db.Timestamptz(6)
+  updatedAt         DateTime      @updatedAt @db.Timestamptz(6)
+}
+// ==========================================
+// BOOKING STATUS HISTORY
+// Tracks who or what changed a booking status
+// ==========================================
+
+model BookingStatusEvent {
+  id Int @id @default(autoincrement())
+
+  fromStatus BookingStatus?
+  toStatus BookingStatus
+
+  booking Booking @relation(fields: [bookingId],references:[id])
+  bookingId Int
+
+  actorType StatusActorType
+  actorUser User ?@relation(fields:[actorUserId],references:[id])
+  actorUserId Int ?
+
+  createdAt DateTime @default(now()) @db.Timestamptz(6)
+}
+// ==========================================
+// BOOKING LOCATIONS
+// Permanent locations attached to a booking
+// ==========================================
+
+model BookingLocation {
+  id Int @id @default(autoincrement())
+  sequence Int
+  kind LocationKind
+
+  address String
+  latitude Float?
+  longitude Float?
+
+  contactName String
+  contactPhone String
+
+  floorNumber Int? @default(0)
+  liftAvailable Boolean?
+
+  accessNotes String?
+
+  preferredDateTime DateTime? @db.Timestamptz(6)
+
+  distanceFromPreviousMeters Int?
+  durationFromPreviousSeconds Int?
+  
+  booking Booking @relation(fields: [bookingId],references:[id])
+  bookingId Int
+  
+  createdAt                  DateTime     @default(now()) @db.Timestamptz(6)
+  updatedAt                  DateTime     @updatedAt @db.Timestamptz(6)
+
+  @@unique([bookingId,sequence])
+}
+// ==========================================
+// BOOKING DRAFT
+// Stores information before authentication
+// ==========================================
+
+model BookingDraft {
+  id                     Int         @id @default(autoincrement())
+  status                 DraftStatus @default(IN_PROGRESS)
+
+  // Store only the hash of the anonymous access token.
+  draftAccessTokenHash   String      @unique
+
+  userId Int?
+  user   User? @relation(fields: [userId], references: [id])
+
+  vehicleTypeId Int?
+  vehicleType   VehicleType? @relation(fields: [vehicleTypeId], references: [id])
+
+  helperQuantity Int @default(0)
+
+  locations BookingDraftLocation[]
+  items     BookingDraftItem[]
+  selectedServices      DraftAdditionalService[]
+  quotes    Quote[]
+
+  convertedBooking      Booking?    @relation("DraftConversion")
+
+  expiresAt DateTime?
+  createdAt DateTime @default(now()) @db.Timestamptz(6)
+  updatedAt DateTime @updatedAt @db.Timestamptz(6)
+}
+
+// ==========================================
+// DRAFT LOCATIONS
+// Pickup, additional stops and delivery
+// ==========================================
+
+model BookingDraftLocation {
+  id       Int  @id @default(autoincrement())
+   draftId Int
+  draft   BookingDraft @relation(fields: [draftId], references: [id], onDelete: Cascade)
+
+  sequence Int
+  kind     LocationKind
+  address   String
+  latitude  Float?
+  longitude Float?
+
+  contactName  String?
+  contactPhone String?
+
+  floorNumber   Int?     @default(0)
+  liftAvailable Boolean? 
+  accessNotes String?
+
+  preferredDateTime DateTime? @db.Timestamptz(6)
+
+  // Distance and duration from the previous location
+  distanceFromPreviousMeters Int?
+  durationFromPreviousSeconds Int?
+
+  createdAt                DateTime     @default(now()) @db.Timestamptz(6)
+  updatedAt                DateTime     @updatedAt @db.Timestamptz(6)
+
+  @@unique([draftId, sequence])
+}
+
+// ==========================================
+// DRAFT ITEMS
+// Goods the customer wants to move
+// ==========================================
+
+model BookingDraftItem {
+  id          Int    @id @default(autoincrement())
+  description String
+  quantity    Int @default(1)
+
+  draftId Int
+  draft   BookingDraft @relation(fields: [draftId], references: [id], onDelete: Cascade)
+
+  itemCategoryId Int?
+  itemCategory   ItemCategory? @relation(fields: [itemCategoryId], references: [id])
+
+  createdAt      DateTime     @default(now()) @db.Timestamptz(6)
+  updatedAt      DateTime     @updatedAt @db.Timestamptz(6)
+}
+
+// ==========================================
+// DRAFT ADDITIONAL SERVICES
+// Services selected before checkout
+// ==========================================
+
+model DraftAdditionalService {
+  id                  Int              @id @default(autoincrement())
+  draftId             Int
+  draft               BookingDraft     @relation(fields: [draftId], references: [id], onDelete: Cascade)
+
+  additionalServiceId Int
+  additionalService   AdditionalService @relation(fields: [additionalServiceId], references: [id])
+
+  quantity            Int              @default(1)
+
+  @@unique([draftId, additionalServiceId])
+}
